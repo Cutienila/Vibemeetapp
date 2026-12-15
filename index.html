@@ -1,0 +1,177 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>VibeMeet — Live Stranger Chat</title>
+  <script src="https://cdn.tailwindcss.com/3.4.17"></script>
+  <script src="/socket.io/socket.io.js"></script>
+</head>
+<body class="bg-slate-950 text-slate-100 min-h-screen flex flex-col antialiased">
+  <header class="border-b border-slate-800 px-4 h-14 flex items-center justify-between max-w-4xl w-full mx-auto">
+    <div class="flex items-center gap-2.5">
+      <div class="w-8 h-8 rounded-xl bg-gradient-to-br from-violet-500 to-fuchsia-500 flex items-center justify-center font-bold text-sm">V</div>
+      <span class="font-bold">VibeMeet Live</span>
+    </div>
+    <span class="text-xs px-2.5 py-1 rounded-full bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
+      <span id="online-count">1</span> online
+    </span>
+  </header>
+
+  <main class="flex-1 flex items-center justify-center p-4">
+    <div class="w-full max-w-xl">
+      <section id="lobby-view" class="rounded-3xl bg-slate-900 border border-slate-800 p-6 space-y-5">
+        <div class="text-center space-y-1">
+          <h1 class="text-2xl font-bold">Real-Time Stranger Chat</h1>
+          <p class="text-sm text-slate-400">Pick interests and match with a real person online.</p>
+        </div>
+        <input id="alias-input" type="text" maxlength="20" placeholder="Display Name (Anonymous)" class="w-full px-4 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-sm" />
+        <div id="interest-tags" class="flex flex-wrap gap-2"></div>
+        <button id="find-btn" type="button" class="w-full py-3 rounded-xl bg-violet-600 hover:bg-violet-500 font-semibold text-sm">Find a Stranger</button>
+      </section>
+
+      <section id="matching-view" class="hidden rounded-3xl bg-slate-900 border border-slate-800 p-10 text-center space-y-4">
+        <div class="text-3xl animate-pulse">⚡</div>
+        <h2 class="text-lg font-bold">Waiting for another person to join...</h2>
+        <button id="cancel-btn" type="button" class="px-4 py-2 rounded-xl border border-slate-700 text-sm">Cancel</button>
+      </section>
+
+      <section id="chat-view" class="hidden rounded-3xl bg-slate-900 border border-slate-800 flex flex-col h-[540px] overflow-hidden">
+        <div class="px-4 py-3 border-b border-slate-800 flex items-center justify-between">
+          <div>
+            <div id="partner-name" class="font-semibold text-sm">Stranger</div>
+            <div id="shared-tags" class="text-xs text-slate-400"></div>
+          </div>
+          <div class="flex gap-2">
+            <button id="next-btn" type="button" class="px-3 py-1.5 rounded-lg bg-violet-600 text-xs font-semibold">Next →</button>
+            <button id="leave-btn" type="button" class="px-3 py-1.5 rounded-lg bg-slate-800 text-xs">Leave</button>
+          </div>
+        </div>
+        <div id="messages" class="flex-1 overflow-y-auto p-4 space-y-2.5 bg-slate-950/50"></div>
+        <div id="typing" class="hidden px-4 py-1 text-xs text-slate-400">Stranger is typing...</div>
+        <form id="chat-form" class="p-3 border-t border-slate-800 flex gap-2">
+          <input id="chat-input" type="text" placeholder="Type a message..." class="flex-1 px-4 py-2 rounded-xl bg-slate-950 border border-slate-800 text-sm" />
+          <button type="submit" class="px-4 py-2 rounded-xl bg-violet-600 text-sm font-semibold">Send</button>
+        </form>
+      </section>
+    </div>
+  </main>
+
+  <script>
+    const socket = io();
+    const INTERESTS = ['Tamil', 'Music', 'Movies', 'Gaming', 'Tech', 'Coffee & Chai', 'Travel'];
+    const selected = new Set(['Tamil', 'Music']);
+
+    const lobbyView = document.getElementById('lobby-view');
+    const matchingView = document.getElementById('matching-view');
+    const chatView = document.getElementById('chat-view');
+    const messagesEl = document.getElementById('messages');
+    const typingEl = document.getElementById('typing');
+
+    function show(view) {
+      [lobbyView, matchingView, chatView].forEach(v => v.classList.add('hidden'));
+      view.classList.remove('hidden');
+    }
+
+    function renderTags() {
+      document.getElementById('interest-tags').innerHTML = INTERESTS.map(t => `
+        <button data-tag="${t}" type="button" class="tag-btn px-3 py-1.5 rounded-full text-xs font-semibold ${
+          selected.has(t) ? 'bg-violet-600 text-white' : 'bg-slate-950 border border-slate-800 text-slate-400'
+        }">${t}</button>
+      `).join('');
+    }
+
+    document.getElementById('interest-tags').addEventListener('click', e => {
+      const b = e.target.closest('.tag-btn');
+      if (!b) return;
+      const t = b.dataset.tag;
+      selected.has(t) ? selected.delete(t) : selected.add(t);
+      renderTags();
+    });
+
+    function addMsg(text, who) {
+      const div = document.createElement('div');
+      if (who === 'sys') {
+        div.className = 'text-center text-xs text-slate-500';
+        div.textContent = text;
+      } else {
+        div.className = who === 'me' ? 'flex justify-end' : 'flex justify-start';
+        div.innerHTML = `<div class="max-w-[78%] px-3.5 py-2 rounded-2xl text-sm ${
+          who === 'me' ? 'bg-violet-600 text-white' : 'bg-slate-800 text-slate-100'
+        }"></div>`;
+        div.firstChild.textContent = text;
+      }
+      messagesEl.appendChild(div);
+      messagesEl.scrollTop = messagesEl.scrollHeight;
+    }
+
+    function startSearch() {
+      show(matchingView);
+      socket.emit('find_stranger', {
+        alias: document.getElementById('alias-input').value.trim() || 'Anonymous',
+        interests: Array.from(selected)
+      });
+    }
+
+    document.getElementById('find-btn').addEventListener('click', startSearch);
+    document.getElementById('next-btn').addEventListener('click', startSearch);
+    document.getElementById('cancel-btn').addEventListener('click', () => {
+      socket.emit('leave_chat');
+      show(lobbyView);
+    });
+    document.getElementById('leave-btn').addEventListener('click', () => {
+      socket.emit('leave_chat');
+      show(lobbyView);
+    });
+
+    document.getElementById('chat-form').addEventListener('submit', e => {
+      e.preventDefault();
+      const inp = document.getElementById('chat-input');
+      const val = inp.value.trim();
+      if (!val) return;
+      addMsg(val, 'me');
+      socket.emit('send_message', val);
+      socket.emit('typing', false);
+      inp.value = '';
+    });
+
+    let typeTimer;
+    document.getElementById('chat-input').addEventListener('input', () => {
+      socket.emit('typing', true);
+      clearTimeout(typeTimer);
+      typeTimer = setTimeout(() => socket.emit('typing', false), 1000);
+    });
+
+    socket.on('online_count', n => {
+      document.getElementById('online-count').textContent = n;
+    });
+
+    socket.on('matched', ({ partnerAlias, sharedInterests }) => {
+      messagesEl.innerHTML = '';
+      typingEl.classList.add('hidden');
+      document.getElementById('partner-name').textContent = partnerAlias;
+      document.getElementById('shared-tags').textContent = sharedInterests.length
+        ? `Matched on: ${sharedInterests.join(', ')}`
+        : 'Random match';
+      addMsg(`Connected with ${partnerAlias}!`, 'sys');
+      show(chatView);
+    });
+
+    socket.on('receive_message', msg => {
+      typingEl.classList.add('hidden');
+      addMsg(msg, 'stranger');
+    });
+
+    socket.on('partner_typing', isTyping => {
+      typingEl.classList.toggle('hidden', !isTyping);
+    });
+
+    socket.on('partner_left', () => {
+      typingEl.classList.add('hidden');
+      addMsg('Stranger disconnected. Click Next to find someone new.', 'sys');
+    });
+
+    renderTags();
+  </script>
+</body>
+</html>
